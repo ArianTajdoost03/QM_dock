@@ -46,7 +46,34 @@ def place_flex(C, idx, R, t, dl, tors):
     return torch.einsum("bij,bnj->bni", R, tors.apply(C[idx], dl)) + t[:, None, :]
 
 
-def polish(scorer, C, conf, R0, t0, ctr, cfg, gen, steps, tors=None, dl0=None):
+def torsion_scan(scorer, C, conf, R, t, dl, tors, cfg):
+    K = tors.K
+    device = scorer.device
+    offs = torch.arange(cfg.scan_angles, device=device, dtype=torch.float32) * (2 * np.pi / cfg.scan_angles)
+    A = len(offs)
+    step = max(1, scorer.chunk_grid(C.shape[1], K) // A) if scorer.grid is not None else max(1, scorer.chunk(True, False) // A)
+    dl = dl.clone()
+    with torch.no_grad():
+        for _ in range(cfg.torsion_scan):
+            for k in range(K):
+                best = dl.clone()
+                for s in range(0, len(conf), step):
+                    sl = slice(s, s + step)
+                    b = len(dl[sl])
+                    cand = dl[sl][:, None, :].repeat(1, A, 1)
+                    cand[:, :, k] = cand[:, :, k] + offs[None, :]
+                    flat = cand.reshape(b * A, K)
+                    X = place_flex(C, conf[sl].repeat_interleave(A), R[sl].repeat_interleave(A, 0),
+                                   t[sl].repeat_interleave(A, 0), flat, tors)
+                    sc = scorer.energy(X) if scorer.grid is not None else scorer.evaluate(X, full=False)[0]
+                    sc = sc + tors.intra(X)[0] + cfg.torsion_penalty * (1 - torch.cos(flat)).sum(1)
+                    pick = sc.reshape(b, A).argmin(1)
+                    best[sl] = cand[torch.arange(b, device=device), pick]
+                dl = best
+    return torch.atan2(torch.sin(dl), torch.cos(dl))
+
+
+def polish(scorer, C, conf, R0, t0, ctr, cfg, gen, steps, tors=None, dl0=None, lr_scale=1.0):
     outR, outT, outD = [], [], []
     device = scorer.device
     if scorer.grid is not None:
@@ -75,12 +102,12 @@ def polish(scorer, C, conf, R0, t0, ctr, cfg, gen, steps, tors=None, dl0=None):
                 loss = loss + tors.intra(X)[0] + cfg.torsion_penalty * (1 - torch.cos(dl)).sum(1)
                 gw, gt, gd = torch.autograd.grad(loss.sum(), [w, dt, dl])
                 dl = dl.detach()
-                adam_step(dl, gd, md, vd, k, cfg.torsion_lr * decay ** k)
+                adam_step(dl, gd, md, vd, k, cfg.torsion_lr * decay ** k * lr_scale)
             else:
                 gw, gt = torch.autograd.grad(loss.sum(), [w, dt])
             w, dt = w.detach(), dt.detach()
-            adam_step(w, gw, mw, vw, k, 0.05 * decay ** k)
-            adam_step(dt, gt, mt, vt, k, 0.2 * decay ** k)
+            adam_step(w, gw, mw, vw, k, 0.05 * decay ** k * lr_scale)
+            adam_step(dt, gt, mt, vt, k, 0.2 * decay ** k * lr_scale)
         with torch.no_grad():
             outR.append(rodrigues(w) @ R0b)
             outT.append(t0b + dt)
@@ -109,6 +136,24 @@ def score_population(scorer, C, conf, R, t, tors=None, dl=None):
 def exact_clash(scorer, X):
     step = scorer.chunk(False, False)
     return torch.cat([scorer.evaluate(X[i:i + step], full=False)[1] for i in range(0, len(X), step)])
+
+
+def diverse_starts(scorer, C, ranked, conf, Rs, ts, dls, tors, count, cutoff, device):
+    heavy = []
+    step = max(1, scorer.chunk(False, False))
+    with torch.no_grad():
+        for s in range(0, len(ranked), step):
+            sel = ranked[s:s + step]
+            d = torch.as_tensor(dls[sel], device=device) if tors is not None else None
+            X = place_flex(C, torch.as_tensor(conf[sel], device=device), torch.as_tensor(Rs[sel], device=device),
+                           torch.as_tensor(ts[sel], device=device), d, tors)
+            heavy.append(X[:, scorer.lh].cpu().numpy())
+    heavy = np.concatenate(heavy)
+    kept = diverse(heavy, np.arange(len(ranked)), cutoff, count)
+    if len(kept) < count:
+        have = set(kept)
+        kept = kept + [i for i in range(len(ranked)) if i not in have][:count - len(kept)]
+    return ranked[np.array(sorted(kept), dtype=int)]
 
 
 def exact_scores(scorer, C, idx, conf, Rs, ts, dls, tors, device):
@@ -144,7 +189,29 @@ class Clock:
         self.t = t
 
 
-def search(scorer, conf_coords, heavy, center, cfg, seed, site, tors=None):
+def anchor_translations(anchor, C, idx, R, d, tors, gen, cfg):
+    b = len(idx)
+    device = C.device
+    m = anchor.metals[torch.randint(len(anchor.metals), (b,), generator=gen, device=device)]
+    a = anchor.donors[torch.multinomial(anchor.weights, b, replacement=True, generator=gen)]
+    base = C[idx] if tors is None else tors.apply(C[idx], d)
+    local = torch.einsum("bij,bnj->bni", R, base)
+    donor = local[torch.arange(b, device=device), a]
+    noise = torch.randn(b, 3, generator=gen, device=device)
+    noise = noise / noise.norm(dim=1, keepdim=True)
+    if anchor.voids is not None and len(anchor.voids):
+        pick = anchor.voids[torch.randint(len(anchor.voids), (b,), generator=gen, device=device)]
+        toward = pick - m
+        toward = toward / toward.norm(dim=1, keepdim=True).clamp_min(1e-6)
+        u = toward + 0.35 * noise
+    else:
+        u = noise
+    u = u / u.norm(dim=1, keepdim=True)
+    dist = cfg.anchor_min + (cfg.anchor_max - cfg.anchor_min) * torch.rand(b, 1, generator=gen, device=device)
+    return m + u * dist - donor
+
+
+def search(scorer, conf_coords, heavy, center, cfg, seed, site, tors=None, anchor=None):
     device = scorer.device
     gen = torch.Generator(device=device).manual_seed(seed)
     clock = Clock(device)
@@ -167,6 +234,9 @@ def search(scorer, conf_coords, heavy, center, cfg, seed, site, tors=None):
         n_buried = int(keep.sum())
         if n_buried:
             voids = voids[torch.as_tensor(keep, device=device)]
+    if anchor is not None and len(voids):
+        near = torch.cdist(voids, anchor.metals).min(dim=1).values <= 9.0
+        anchor.voids = voids[near] if bool(near.any()) else None
     clock.lap("seed_points")
     scores = np.empty(n, dtype=np.float32)
     conf = np.empty(n, dtype=np.int64)
@@ -188,7 +258,12 @@ def search(scorer, conf_coords, heavy, center, cfg, seed, site, tors=None):
                 pick = voids[torch.randint(len(voids), (b,), generator=gen, device=device)]
                 jitter = 0.25 * torch.randn(b, 3, generator=gen, device=device)
                 t = torch.where(torch.rand(b, 1, generator=gen, device=device) < 0.75, pick + jitter, t)
-            d = tors.random_deltas(b, gen, cfg.torsion_fraction) if tors is not None else None
+            d = tors.random_deltas(b, gen, cfg.torsion_fraction, cfg.torsion_active) if tors is not None else None
+            if anchor is not None and cfg.metal_anchor and cfg.anchor_fraction > 0:
+                na = int(round(b * cfg.anchor_fraction))
+                if na:
+                    sel = torch.randperm(b, generator=gen, device=device)[:na]
+                    t[sel] = anchor_translations(anchor, C, idx[sel], R[sel], d[sel] if d is not None else None, tors, gen, cfg)
             X = place_flex(C, idx, R, t, d, tors)
             if scorer.grid is not None:
                 sc = scorer.energy(X)
@@ -210,12 +285,17 @@ def search(scorer, conf_coords, heavy, center, cfg, seed, site, tors=None):
             Rs[s:s + b] = R.cpu().numpy()
             ts[s:s + b] = t.cpu().numpy()
     clock.lap("random")
+    reach = max(cfg.n_optimize, int(cfg.grid_shortlist * cfg.n_optimize), int(cfg.start_pool_factor * cfg.n_optimize))
     if scorer.grid is not None:
-        short = np.argsort(scores)[:max(cfg.n_optimize, int(cfg.grid_shortlist * cfg.n_optimize))]
+        short = np.argsort(scores)[:reach]
         scores[short] = exact_scores(scorer, C, short, conf, Rs, ts, dls, tors, device)
-        top = short[np.argsort(scores[short])[:cfg.n_optimize]]
+        ranked = short[np.argsort(scores[short])]
     else:
-        top = np.argsort(scores)[:cfg.n_optimize]
+        ranked = np.argsort(scores)[:reach]
+    if cfg.start_diversity > 0 and len(ranked) > cfg.n_optimize:
+        top = diverse_starts(scorer, C, ranked, conf, Rs, ts, dls, tors, cfg.n_optimize, cfg.start_diversity, device)
+    else:
+        top = ranked[:cfg.n_optimize]
     conf_t = torch.as_tensor(conf[top], device=device)
     dl_t = torch.as_tensor(dls[top], device=device) if tors is not None else None
     clock.lap("shortlist")
@@ -224,6 +304,21 @@ def search(scorer, conf_coords, heavy, center, cfg, seed, site, tors=None):
     clock.lap("polish")
     sc, clash = score_population(scorer, C, conf_t, Rf, tf, tors, dlf)
     clock.lap("rescore")
+    if tors is not None and cfg.torsion_scan > 0 and tors.K >= cfg.scan_min_torsions:
+        sel = torch.as_tensor(np.argsort(sc)[:cfg.scan_top], device=device)
+        c_s, R_s, t_s = conf_t[sel], Rf[sel], tf[sel]
+        d_s = torsion_scan(scorer, C, c_s, R_s, t_s, dlf[sel], tors, cfg)
+        Rc, tc, dc = polish(scorer, C, c_s, R_s, t_s, ctr, cfg, gen, cfg.scan_steps, tors, d_s)
+        sc_c, cl_c = score_population(scorer, C, c_s, Rc, tc, tors, dc)
+        conf_t, Rf, tf, dlf = torch.cat([conf_t, c_s]), torch.cat([Rf, Rc]), torch.cat([tf, tc]), torch.cat([dlf, dc])
+        sc, clash = np.concatenate([sc, sc_c]), np.concatenate([clash, cl_c])
+    if tors is not None and cfg.grow and tors.K >= cfg.grow_min_torsions:
+        from qmdock.search.grow import grow_search
+        c_g, R_g, t_g, d_g = grow_search(scorer, C, heavy, ctr, voids, cfg, gen, tors, anchor)
+        sc_g, cl_g = score_population(scorer, C, c_g, R_g, t_g, tors, d_g)
+        conf_t, Rf, tf, dlf = torch.cat([conf_t, c_g]), torch.cat([Rf, R_g]), torch.cat([tf, t_g]), torch.cat([dlf, d_g])
+        sc, clash = np.concatenate([sc, sc_g]), np.concatenate([clash, cl_g])
+    clock.lap("grow")
     mutation = None
     if cfg.mutation_rounds > 0:
         best_before = float(sc[~clash].min()) if (~clash).any() else None
@@ -254,6 +349,11 @@ def search(scorer, conf_coords, heavy, center, cfg, seed, site, tors=None):
         mutation = {"rounds": cfg.mutation_rounds, "children": children, "best_before": best_before,
                     "best_after": best_after}
     clock.lap("mutation")
+    evolution = None
+    if cfg.evolve_generations > 0:
+        from qmdock.search.evolve import evolve
+        conf_t, Rf, tf, dlf, sc, clash, evolution = evolve(scorer, C, ctr, cfg, gen, tors, anchor, conf_t, Rf, tf, dlf, sc, clash)
+    clock.lap("evolve")
     Xf = []
     partners = torch.zeros(scorer.n_env, device=device)
     step = scorer.chunk(False, True)
@@ -269,14 +369,14 @@ def search(scorer, conf_coords, heavy, center, cfg, seed, site, tors=None):
     outside = ~inside_radius(X, center, cfg.search_radius, cfg.radius_tolerance)
     ok = np.where(~clash & ~outside)[0]
     order = ok[np.argsort(sc[ok])]
-    if cfg.mutation_rounds > 0 and len(order):
+    if (cfg.mutation_rounds > 0 or cfg.evolve_generations > 0) and len(order):
         order = np.array(diverse(X[:, heavy, :], order, cfg.mutation_dedupe, len(order)), dtype=int)
     if cfg.selection == "cluster":
         keep = [int(i) for i in order[:cfg.cluster_pool]]
     else:
         keep = diverse(X[:, heavy, :], order, cfg.diversity_rmsd, cfg.n_qm * 3)
     diag = {"random_clash_free": free / probe, "optimized": len(top), "optimized_clash_free": int((~clash[:len(top)]).sum()),
-            "partners": partners.cpu().numpy(), "mutation": mutation, "torsions": K,
+            "partners": partners.cpu().numpy(), "mutation": mutation, "evolution": evolution, "torsions": K,
             "void_points": n_voids, "void_buried": n_buried, "void_threshold": threshold,
             "outside_radius": int((~clash & outside).sum()), "timings": clock.marks}
     return PoseSet(X[keep].astype(float), conf_pop[keep], sc[keep].astype(float),

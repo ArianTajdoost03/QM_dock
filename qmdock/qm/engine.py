@@ -176,6 +176,21 @@ def relax(numbers, pos_ang, movable, charge, uhf, max_steps, fmax, accuracy=1.0,
     return out, energy, int(res.nit), worst[0]
 
 
+def hessian(numbers, pos_ang, charge, uhf, steps, fmax, accuracy, solv, spinpol=0.0, step=0.005):
+    n = len(numbers)
+    pos, energy, nit, _ = relax(numbers, pos_ang, np.arange(n), charge, uhf, steps, fmax, accuracy, solv, spinpol=spinpol)
+    evaluate = Evaluator(numbers, charge, uhf, accuracy, solv, spinpol)
+    matrix = np.zeros((3 * n, 3 * n))
+    for i in range(3 * n):
+        rows = []
+        for sign in (1.0, -1.0):
+            shifted = pos.copy()
+            shifted[i // 3, i % 3] += sign * step
+            rows.append(evaluate(shifted)[1].ravel() / BOHR_TO_ANG)
+        matrix[i] = (rows[0] - rows[1]) / (2 * step)
+    return pos, energy, nit, (matrix + matrix.T) / 2
+
+
 def run_job(job):
     t0 = time.time()
     solv = (job.get("model", "alpb"), job["solvent"]) if job.get("solvent") else None
@@ -184,6 +199,10 @@ def run_job(job):
             e, _, a = solve(job["numbers"], job["pos"], job["charge"], job["uhf"],
                             accuracy=job["accuracy"], solv=solv, spinpol=job.get("spinpol", 0.0))
             out = {"energy": e, "attempt": a}
+        elif job["kind"] == "freq":
+            pos, e, steps, matrix = hessian(job["numbers"], job["pos"], job["charge"], job["uhf"], job["steps"],
+                                            job["fmax"], job["accuracy"], solv, job.get("spinpol", 0.0), job["step"])
+            out = {"energy": e, "pos": pos, "steps": steps, "hessian": matrix}
         else:
             info = {}
             pos, e, steps, a = relax(job["numbers"], job["pos"], job["movable"], job["charge"],

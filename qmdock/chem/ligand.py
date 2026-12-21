@@ -15,7 +15,12 @@ class Conformers:
 def load_ligand(path):
     mol = next(iter(Chem.SDMolSupplier(path, removeHs=False)), None)
     if mol is None:
-        raise ValueError(f"could not read ligand from {path}")
+        from qmdock.chem.repair import note, read_with_repair
+        try:
+            mol, changes = read_with_repair(path)
+        except Exception as exc:
+            raise ValueError(f"could not read ligand from {path}: {exc}") from None
+        note(path, changes)
     return Chem.AddHs(mol, addCoords=True)
 
 

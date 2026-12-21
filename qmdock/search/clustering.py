@@ -42,12 +42,15 @@ def cluster_poses(dist, scores, radius):
     return sorted(out, key=lambda c: scores[c["best"]])
 
 
-def representatives(clusters, limit):
+def representatives(clusters, limit, dist=None, medoid_gap=0.0):
     picked = []
     for c in clusters:
         for p in (c["best"], c["medoid"]):
-            if p not in picked:
-                picked.append(p)
+            if p in picked:
+                continue
+            if p != c["best"] and dist is not None and dist[p, c["best"]] < medoid_gap:
+                continue
+            picked.append(p)
         if len(picked) >= limit:
             break
     return picked[:limit] if limit else picked

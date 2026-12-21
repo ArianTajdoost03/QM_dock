@@ -21,9 +21,15 @@ class Scorer:
         typed = lig_types is not None and env_types is not None
         weight = torch.as_tensor(lig_types.metal_weight, dtype=torch.float32, device=device) if typed else lig_donor.float()
         self.coord = (weight > 0)[:, None] & env_metal[None, :]
-        scale = torch.where(lig_h[:, None] | env_h[None, :], cfg.clash_hydrogen, cfg.clash_heavy)
+        scale = getattr(cfg, "clash_tolerance", 1.0) * torch.where(
+            lig_h[:, None] & env_h[None, :], cfg.clash_hh,
+            torch.where(lig_h[:, None] | env_h[None, :], cfg.clash_hydrogen, cfg.clash_heavy))
         self.dmin = torch.where(self.coord, torch.tensor(cfg.coordination_min, device=device),
                                 scale * self.rsum)
+        polar = torch.tensor([e in ("N", "O", "S") for e in lig_elements], dtype=torch.float32, device=device)
+        self.desolv_coef = None
+        if typed and getattr(cfg, "desolv_weight", 0.0):
+            self.desolv_coef = polar * (1.0 + torch.as_tensor(abs(lig_types.charge), dtype=torch.float32, device=device))
         self.n_lig = len(lig_elements)
         self.n_env = len(env_elements)
         self.budget = cfg.pair_budget
@@ -41,7 +47,7 @@ class Scorer:
             self.charge_l = torch.as_tensor(lig_types.charge, dtype=torch.float32, device=device)[self.lh]
             self.charge_e = torch.as_tensor(env_types.charge, dtype=torch.float32, device=device)[self.eh]
         self.grid = None
-        terms = (self.pair_full.hbond, self.pair_full.hydrophobic, self.pair_full.charges)
+        terms = (self.pair_full.hbond, self.pair_full.hydrophobic, self.pair_full.charges, self.pair_full.desolv)
         self.load = 1.0 + 0.5 * sum(t is not None for t in terms)
 
     def _pair(self, cfg, weight, lig_types, env_types, env_metal, lig_idx, env_idx):
@@ -56,7 +62,8 @@ class Scorer:
 
         pair = SimpleNamespace(rsum=mat(self.rsum), coord=mat(self.coord), dmin=mat(self.dmin), metal_weight=lv(weight),
                                metal_cols=None, metal_free=None, hbond=None, hydrophobic=None, charges=None,
-                               w_hbond=cfg.hbond_weight, w_hydrophobic=cfg.hydrophobic_weight, w_elec=cfg.elec_weight)
+                               w_hbond=cfg.hbond_weight, w_hydrophobic=cfg.hydrophobic_weight, w_elec=cfg.elec_weight,
+                               desolv=None, w_desolv=getattr(cfg, "desolv_weight", 0.0))
         metals = torch.where(ev(env_metal))[0]
         if len(metals):
             pair.metal_cols = metals
@@ -70,11 +77,17 @@ class Scorer:
             donor_l, acceptor_l = lv(as_bool(lig_types.donor)), lv(as_bool(lig_types.acceptor))
             donor_e, acceptor_e = ev(as_bool(env_types.donor)), ev(as_bool(env_types.acceptor))
             pair.hbond = ((donor_l[:, None] & acceptor_e[None, :]) | (acceptor_l[:, None] & donor_e[None, :])).float()
+            boost = getattr(cfg, "charged_hbond_boost", 0.0)
+            if boost:
+                charged = lv(as_float(abs(lig_types.charge)))[:, None] + ev(as_float(abs(env_types.charge)))[None, :]
+                pair.hbond = pair.hbond * (1.0 + boost * torch.clamp(charged, max=1.0))
         if cfg.hydrophobic_weight:
             pair.hydrophobic = (lv(as_bool(lig_types.hydrophobic))[:, None]
                                 & ev(as_bool(env_types.hydrophobic))[None, :]).float()
         if cfg.elec_weight:
             pair.charges = lv(as_float(lig_types.charge))[:, None] * ev(as_float(env_types.charge))[None, :]
+        if self.desolv_coef is not None:
+            pair.desolv = lv(self.desolv_coef)
         return pair
 
     def attach_grid(self, center, half_width, cfg):

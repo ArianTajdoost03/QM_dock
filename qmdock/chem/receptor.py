@@ -146,7 +146,7 @@ class Receptor:
                         pending.append(q)
         return site
 
-    def build_cluster(self, lig_coords, shell, max_atoms=None, charged_shell=0.0):
+    def contact_groups(self, lig_coords, shell, charged_shell=0.0):
         hits = self.tree.query_ball_point(lig_coords, shell)
         ids = np.unique(np.concatenate([np.asarray(h, dtype=int) for h in hits]))
         if ids.size == 0:
@@ -176,26 +176,13 @@ class Receptor:
             res.update(extra)
         skipped = sum(1 for u in units if not self.eligible[u] and self.reasons[u] != "fragment")
         units = {u: d for u, d in units.items() if self.eligible[u]}
+        return res, units, skipped
 
-        chosen_res = self.metal_site(res)
-        chosen_units = []
-        total = sum(len(self.residue_atoms[r]) for r in chosen_res)
-        cands = sorted([(d, "u", u) for u, d in units.items()] + [(d, "r", r) for r, d in res.items()
-                                                                  if r not in chosen_res])
-        truncated = 0
-        for k, (d, kind, i) in enumerate(cands):
-            size = len(self.unit_atoms[i]) if kind == "u" else len(self.residue_atoms[i]) + 2
-            if max_atoms is not None and (chosen_res or chosen_units) and total + size > max_atoms:
-                truncated = len(cands) - k
-                break
-            total += size
-            if kind == "u":
-                chosen_units.append(i)
-            else:
-                chosen_res.add(i)
+    def assemble_cluster(self, chosen_units, chosen_res, skipped=0, truncated=0):
+        chosen_units = list(chosen_units)
+        chosen_res = set(chosen_res)
         if not chosen_res and not chosen_units:
             return None
-
         parts = [self.unit_atoms[u] for u in chosen_units] + [self.residue_atoms[r] for r in sorted(chosen_res)]
         atoms = np.sort(np.concatenate(parts))
         selected = np.zeros(len(self.elements), dtype=bool)
@@ -215,6 +202,29 @@ class Receptor:
         key = (tuple(sorted(chosen_units)), tuple(sorted(chosen_res)))
         return Cluster(key, atoms, cap_el, np.array(cap_xyz).reshape(-1, 3), int(charge), len(chosen_res),
                        skipped, truncated, self.elements, self.coords)
+
+    def build_cluster(self, lig_coords, shell, max_atoms=None, charged_shell=0.0):
+        found = self.contact_groups(lig_coords, shell, charged_shell)
+        if found is None:
+            return None
+        res, units, skipped = found
+        chosen_res = self.metal_site(res)
+        chosen_units = []
+        total = sum(len(self.residue_atoms[r]) for r in chosen_res)
+        cands = sorted([(d, "u", u) for u, d in units.items()] + [(d, "r", r) for r, d in res.items()
+                                                                  if r not in chosen_res])
+        truncated = 0
+        for k, (d, kind, i) in enumerate(cands):
+            size = len(self.unit_atoms[i]) if kind == "u" else len(self.residue_atoms[i]) + 2
+            if max_atoms is not None and (chosen_res or chosen_units) and total + size > max_atoms:
+                truncated = len(cands) - k
+                break
+            total += size
+            if kind == "u":
+                chosen_units.append(i)
+            else:
+                chosen_res.add(i)
+        return self.assemble_cluster(chosen_units, chosen_res, skipped, truncated)
 
 
 def load_receptor(path, min_unit_atoms=10, require_metal=False, tolerance=BOND_TOLERANCE,

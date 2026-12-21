@@ -6,6 +6,9 @@ ELEC_CUTOFF = 8.0
 ELEC_MIN = 2.0
 METAL_DISTANCE = 2.1
 METAL_WIDTH = 0.35
+DESOLV_NEAR = 3.5
+DESOLV_FAR = 7.0
+DESOLV_NORM = 20.0
 
 
 def relu(x):
@@ -39,4 +42,7 @@ def pair_energy(xp, d, pair):
     if pair.charges is not None:
         inverse = 1.0 / (relu(d - ELEC_MIN) + ELEC_MIN) - 1.0 / ELEC_CUTOFF
         energy = energy + pair.w_elec * (pair.charges * inverse * ramp(ELEC_CUTOFF - d)).reshape(n, -1).sum(1)
+    if getattr(pair, "desolv", None) is not None:
+        burial = ramp((DESOLV_FAR - d) / (DESOLV_FAR - DESOLV_NEAR))
+        energy = energy + pair.w_desolv * (pair.desolv[None, :, None] * burial).reshape(n, -1).sum(1) / DESOLV_NORM
     return energy

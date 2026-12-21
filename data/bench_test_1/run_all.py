@@ -27,6 +27,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=0)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--baselines")
+    parser.add_argument("--reference", help="CSV with id and logKd (default reference_table.csv)")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--skip-docking", action="store_true")
     parser.add_argument("--skip-preflight", action="store_true")
@@ -44,7 +45,10 @@ def main():
         if args.force:
             dock.append("--force")
         call("run_benchmark.py", *dock)
-    call("collect_rmsd.py", "--runs", out, "--data", args.data, "--ids", args.ids, "--state-select", args.state_select)
+    collect = ["--runs", out, "--data", args.data, "--ids", args.ids, "--state-select", args.state_select]
+    if args.reference:
+        collect += ["--reference", args.reference]
+    call("collect_rmsd.py", *collect)
     analyze = [os.path.join(out, "rmsd_results.csv"), "--out", os.path.join(out, "analysis")]
     if args.baselines:
         analyze += ["--baselines", args.baselines]

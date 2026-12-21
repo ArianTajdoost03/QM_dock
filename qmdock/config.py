@@ -42,7 +42,9 @@ class Config:
     n_optimize: int = 1000
     opt_steps: int = 100
     clash_heavy: float = 0.78
-    clash_hydrogen: float = 0.65
+    clash_hydrogen: float = 0.5
+    clash_hh: float = 0.4
+    clash_tolerance: float = 1.0
     coordination_min: float = 1.8
     diversity_rmsd: float = 2.0
     n_qm: int = 30
@@ -75,7 +77,7 @@ class Config:
     relax_top: int = 6
     relax_steps: int = 30
     relax_fmax: float = 0.002
-    relax_max_atoms: int = 200
+    relax_max_atoms: int = 0
     relax_max_shift: float = 1.5
     prerelax_steps: int = 50
     ref_conformers: int = 5
@@ -92,14 +94,46 @@ class Config:
     expand_members: int = 5
     expand_window: float = 3.0
     cluster_pool: int = 300
+    select_radius: float = 0.0
+    medoid_gap: float = 0.0
     dry_run: bool = False
     reuse_fast: bool = False
     export_dft: int = 0
     torsions: bool = False
-    max_torsions: int = 12
+    max_torsions: int = 20
     torsion_fraction: float = 0.5
     torsion_lr: float = 0.15
     torsion_penalty: float = 0.03
+    torsion_active: float = 0.0
+    auto_scale: bool = True
+    metal_anchor: bool = False
+    consensus_weight: float = 0.0
+    metal_pka_shift: float = 0.0
+    rank_weights: str = ""
+    fragment_cutoff: float = 5.0
+    torsion_scan: int = 0
+    grow: bool = True
+    grow_anchor: bool = True
+    scale_max: float = 1.6
+    grow_beam: int = 300
+    grow_starts: int = 20000
+    grow_angles: int = 12
+    grow_children: int = 3
+    grow_steps: int = 15
+    grow_final_steps: int = 60
+    grow_min_core: int = 8
+    grow_min_torsions: int = 8
+    grow_dedupe: float = 0.8
+    scan_angles: int = 12
+    scan_top: int = 300
+    scan_steps: int = 40
+    scan_min_torsions: int = 8
+    family_scale: float = 1.0
+    anchor_fraction: float = 0.5
+    anchor_min: float = 1.9
+    anchor_max: float = 2.5
+    scale_ref_dof: int = 13
+    qm_atom_budget: int = 0
     mutation_torsion: float = 0.5
     joint_states: bool = False
     parallel_states: bool = True
@@ -112,6 +146,31 @@ class Config:
     mutation_shift: float = 0.6
     mutation_swap: float = 0.3
     mutation_dedupe: float = 0.3
+    fast_only: bool = False
+    evolve_generations: int = 0
+    evolve_parents: int = 40
+    evolve_children: int = 8
+    evolve_steps: int = 30
+    evolve_niche: float = 1.5
+    evolve_pool: int = 800
+    evolve_crossover: float = 0.25
+    evolve_snap: float = 0.2
+    evolve_anchor: float = 0.15
+    evolve_swap: float = 0.05
+    evolve_final: int = 40
+    desolv_weight: float = 0.0
+    metal_charge_boost: float = 0.0
+    strain_weight: float = 0.0
+    charged_hbond_boost: float = 0.0
+    rescore_states: bool = True
+    evolve_scale: float = 0.0
+    full_top: int = 0
+    full_distinct: float = 1.0
+    full_cap: int = 0
+    full_relax_steps: int = 0
+    entropy_scale: float = 0.6
+    entropy_cutoff: float = 100.0
+    temperature: float = 298.15
     workers: int = 0
     device: str = "auto"
     seed: int = 7
@@ -120,10 +179,21 @@ class Config:
     grid_far_spacing: float = 1.0
     grid_max_nodes: int = 5000000
     grid_shortlist: float = 2.0
+    start_pool_factor: float = 1.0
+    start_diversity: float = 0.0
 
     @property
     def cluster_cap(self):
         return self.max_cluster_atoms or None
+
+    def cluster_cap_for(self, n_ligand):
+        if self.max_cluster_atoms:
+            return self.max_cluster_atoms
+        if self.pocket_mode == "site":
+            return self.site_max_atoms or None
+        if self.qm_atom_budget:
+            return max(150, self.qm_atom_budget - int(n_ligand))
+        return None
 
     @property
     def final_cap(self):

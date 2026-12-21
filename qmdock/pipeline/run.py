@@ -51,7 +51,9 @@ def add_summary(row, out):
         summary = json.load(f)
     row.update(best_pose=summary["best_pose"], best_e_final_kcal=summary["best_e_final_kcal"],
                best_level=summary["best_level"], gap_to_next_family_kcal=summary["gap_to_next_family_kcal"],
-               n_transfer_rejected=summary.get("n_transfer_rejected"))
+               n_transfer_rejected=summary.get("n_transfer_rejected"),
+               best_nearest_metal_A=summary.get("best_nearest_metal_A"),
+               best_rank_score=summary.get("best_rank_score"))
 
 
 def run_states(cfg, states, runner, work, allow_parallel=True):
@@ -143,12 +145,14 @@ def run(cfg):
     os.makedirs(cfg.out, exist_ok=True)
     with open(os.path.join(cfg.out, CONFIG_FILE), "w") as f:
         json.dump(asdict(cfg), f, indent=2)
-    preflight(cfg.solvent, cfg.solvation_model)
+    quick = cfg.fast_only and not cfg.full_top
+    if not quick:
+        preflight(cfg.solvent, cfg.solvation_model)
     base = load_ligand(cfg.ligand)
     if not cfg.centers and not cfg.auto_sites:
         cfg = replace(cfg, centers=[tuple(base.GetConformer().GetPositions().mean(axis=0))])
     states = enumerate_states(cfg, base)
-    workers = cfg.workers or default_workers()
+    workers = 1 if quick else (cfg.workers or default_workers())
     log(f"CPU workers: {workers}")
     t = time.time()
     receptor = load_protonated(cfg, cfg.out, log)

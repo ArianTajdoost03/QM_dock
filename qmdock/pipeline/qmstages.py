@@ -1,16 +1,20 @@
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
+from rdkit import Chem
 
 from qmdock.config import COST_EXPONENT, HARTREE_TO_KCAL
 from qmdock.chem.metals import SCAN_MARGIN_KCAL, cluster_plan, lower, spin_name
 from qmdock.chem.spin import cluster_uhf
-from qmdock.qm.jobs import energy_job, numbers_of, relax_job, strain_job
+from qmdock import thermo as thermo_math
+from qmdock.chem.strain import relative_strain
+from qmdock.qm.jobs import energy_job, freq_job, numbers_of, relax_job, strain_job
+from qmdock.chem.elements import METALS
 from qmdock.qm.pool import log
-from qmdock.search.clustering import spread_members
+from qmdock.search.clustering import spread_members, sym_rmsd
 
 
 @dataclass
@@ -24,6 +28,26 @@ class QMResult:
     lig_e: dict
     seconds: float
     warnings: list = field(default_factory=list)
+    thermo: dict = field(default_factory=dict)
+
+
+def fast_only_result(sel):
+    poses = sel.poses
+    stage1, coords = {}, {}
+    for p in range(len(poses)):
+        coords[p] = poses.coords[p]
+        if p in sel.rejected:
+            continue
+        score = float(poses.score[p])
+        stage1[p] = {"status": "ok", "cluster": None, "e_int": score, "strain": 0.0, "strain_raw": 0.0,
+                     "e_bind": score, "e_bind_raw": score}
+    return QMResult(stage1, {}, {}, set(), {}, coords, {}, 0.0,
+                    ["fast stage only: e_final and e_int are the fast docking score, not QM energies"])
+
+
+def mass_of(numbers):
+    table = Chem.GetPeriodicTable()
+    return np.array([table.GetMostCommonIsotopeMass(int(z)) for z in numbers])
 
 
 def spin_of(cluster, cfg, receptor=None):
@@ -95,11 +119,13 @@ class Session:
         self.runner = runner
         self.pocket_energy = {}
         self.clusters = {}
+        self.fragment_cache = {}
         self.pocket_ids = {}
         self.site_cluster = None
         self.site_coords = None
         self.spin_cache = {}
         self.noted = set()
+        self.freq_cache = {}
         self.lock = threading.Lock()
         self.spin_lock = threading.Lock()
 
@@ -205,9 +231,88 @@ class Session:
             self.site_cluster, self.site_coords = shared, every
         return {p: (shared if own[p] is not None else None) for p in pids}
 
+    def fragments_for(self, coords):
+        cfg, rec = self.cfg, self.receptor
+        found = rec.contact_groups(coords, cfg.fragment_cutoff, cfg.charged_shell)
+        if found is None:
+            return []
+        res, units, _ = found
+        site = rec.metal_site(res)
+        groups = [((), tuple(sorted(site)))] if site else []
+        groups += [((), (r,)) for r in sorted(res) if r not in site]
+        groups += [((u,), ()) for u in sorted(units)]
+        out = []
+        for chosen_units, chosen_res in groups:
+            key = (tuple(sorted(chosen_units)), tuple(sorted(chosen_res)))
+            if key not in self.fragment_cache:
+                self.fragment_cache[key] = rec.assemble_cluster(chosen_units, chosen_res)
+            if self.fragment_cache[key] is not None:
+                out.append(self.fragment_cache[key])
+        return out
+
+    def evaluate_fragments(self, lig, pids, coord_of, lig_e_of, lig_rel_of):
+        cfg = self.cfg
+        frags = {p: self.fragments_for(coord_of[p]) for p in pids}
+        unique = {f.key: f for fs in frags.values() for f in fs}
+        self.resolve_spins(list(unique.values()))
+        need = {}
+        for k, f in unique.items():
+            if self.spin(f) is not None and k not in self.pocket_energy:
+                need[k] = f
+        jobs = [energy_job(("pocket", k), numbers_of(f.elements()), f.coords(), f.charge, cfg, self.spin(f))
+                for k, f in need.items()]
+        n_new = len(jobs)
+        for p in pids:
+            for f in frags[p]:
+                if self.spin(f) is None:
+                    continue
+                numbers = np.concatenate([numbers_of(f.elements()), lig.numbers])
+                jobs.append(energy_job(("pair", p, f.key), numbers, np.vstack([f.coords(), coord_of[p]]),
+                                       f.charge + lig.charge, cfg, self.spin(f)))
+        res = self.runner.map(jobs, f"fragment energies ({n_new} new fragments, {len(jobs) - n_new} "
+                                    f"ligand-fragment pairs for {len(pids)} poses)")
+        with self.lock:
+            for k, f in need.items():
+                r = res[("pocket", k)]
+                self.pocket_energy[k] = r["energy"] if r["ok"] else None
+                self.clusters[k] = f
+        rows = {}
+        for p in pids:
+            total, used, bad, charge, site_part = 0.0, 0, 0, 0, 0.0
+            for f in frags[p]:
+                r = res.get(("pair", p, f.key))
+                e_frag = self.pocket_energy.get(f.key)
+                if r is None or not r["ok"] or e_frag is None:
+                    bad += 1
+                    continue
+                part = r["energy"] - e_frag - lig_e_of[p]
+                total += part
+                if any(el in METALS for el in f.elements()):
+                    site_part += part
+                used += 1
+                charge += f.charge
+            own = self.receptor.build_cluster(coord_of[p], max(cfg.shell, cfg.fragment_cutoff), cfg.relax_cap, cfg.charged_shell)
+            row = {"cluster": own, "skipped_units": bad, "truncated_units": 0, "pocket_id": None,
+                   "pocket_poses": len(pids)}
+            if own is None or used == 0 or bad > 0.25 * len(frags[p]):
+                row["status"] = "no_pocket" if used == 0 else "scf_failed"
+            else:
+                e_int = total * HARTREE_TO_KCAL
+                strain = (lig_rel_of[p] - lig.e_ref) * HARTREE_TO_KCAL
+                strain_raw = (lig_e_of[p] - lig.e_ref) * HARTREE_TO_KCAL
+                row.update(status="ok", scf_attempt=1, n_atoms=own.n_atoms + lig.n_atoms, n_residues=used,
+                           cluster_charge=charge, e_int=e_int, strain=strain, strain_raw=strain_raw,
+                           e_int_site=site_part * HARTREE_TO_KCAL, e_int_rest=(total - site_part) * HARTREE_TO_KCAL,
+                           e_bind=e_int + strain, e_bind_raw=e_int + strain_raw, e_complex=float("nan"),
+                           uhf=self.spin(own) or 0)
+            rows[p] = row
+        return rows
+
     def evaluate(self, lig, pids, coord_of, lig_e_of, max_atoms, lig_rel_of=None):
         cfg = self.cfg
         lig_rel_of = lig_e_of if lig_rel_of is None else lig_rel_of
+        if cfg.pocket_mode == "fragments":
+            return self.evaluate_fragments(lig, pids, coord_of, lig_e_of, lig_rel_of)
         with self.lock:
             known = {k: c for k, c in list(self.clusters.items()) if self.pocket_energy.get(k) is not None}
         infos = self.site_pockets(lig, pids, coord_of, max_atoms) if cfg.pocket_mode == "site" else None
@@ -328,11 +433,145 @@ class Session:
             extra = [p for p in extra if p in lig_rel]
             log(f"expanding {len(expanded)} best cluster(s) with {len(extra)} more poses")
             if extra:
-                stage1.update(self.evaluate(lig, extra, coords, lig_e, cfg.cluster_cap, lig_rel))
+                stage1.update(self.evaluate(lig, extra, coords, lig_e, cfg.cluster_cap_for(lig.n_atoms), lig_rel))
         return cluster_of, expanded
+
+    def free_ligand_entropy(self, lig, results, key):
+        r = results.get(key)
+        if r is None or not r["ok"]:
+            return None
+        masses = mass_of(lig.numbers)
+        freq = thermo_math.vibrational_frequencies(r["hessian"], masses, r["pos"])
+        return thermo_math.entropy_terms(masses, r["pos"], freq, self.cfg.temperature, self.cfg.entropy_cutoff,
+                                         self.cfg.entropy_scale)
+
+    def full_thermo(self, lig, sel, res):
+        cfg = self.cfg
+        chosen = []
+        for p in sorted(res.stage1, key=lambda q: res.stage1[q]["e_bind"]):
+            if len(chosen) >= cfg.full_top:
+                break
+            if all(sym_rmsd(res.coords[p][lig.heavy], res.coords[q][lig.heavy], lig.perms) >= cfg.full_distinct
+                   for q in chosen):
+                chosen.append(p)
+        lig_e, lig_rel = {}, {}
+        self.ligand_energies(lig, sel, chosen, res.coords, lig_e, lig_rel)
+        cap = cfg.full_cap or None
+        gas = replace(cfg, solvent=None)
+        clusters = {p: self.receptor.build_cluster(res.coords[p], cfg.shell, cap, cfg.charged_shell)
+                    for p in chosen if p in lig_rel}
+        self.resolve_spins([c for c in clusters.values() if c is not None])
+        status = {p: ("no_pocket" if clusters.get(p) is None else ("odd_electron" if self.spin(clusters[p]) is None else "ok"))
+                  for p in chosen}
+        usable = {p: clusters[p] for p in chosen if status[p] == "ok"}
+        coords = {p: res.coords[p] for p in usable}
+        e_complex_s = {}
+        e_lig_s = {p: lig_e[p] for p in usable}
+        shift = {}
+        relaxed = set()
+        smiles = Chem.MolToSmiles(lig.mol)
+        jobs = []
+        if cfg.full_relax_steps > 0:
+            for p, cl in usable.items():
+                numbers = np.concatenate([numbers_of(cl.elements()), lig.numbers])
+                jobs.append(relax_job(("frelax", p), numbers, np.vstack([cl.coords(), res.coords[p]]),
+                                      np.arange(cl.n_atoms, len(numbers)), cl.charge + lig.charge, cfg,
+                                      (cl.n_atoms, len(numbers)), lig.charge, steps=cfg.full_relax_steps,
+                                      uhf=self.spin(cl) or 0))
+            if smiles not in self.freq_cache and lig.conf_e:
+                best = min(lig.conf_e, key=lig.conf_e.get)
+                jobs.append(freq_job(("freq", smiles), lig.numbers, lig.conf_coords[best], lig.charge, cfg))
+            first = self.runner.map(jobs, f"ligand relaxation in {len(usable)} cropped complex(es) ({cfg.full_relax_steps} steps)")
+            for p, cl in usable.items():
+                r = first.get(("frelax", p))
+                if r is None or not r["ok"]:
+                    continue
+                new = r["pos"][cl.n_atoms:]
+                moved = float(np.sqrt(((new[lig.heavy] - res.coords[p][lig.heavy]) ** 2).sum(axis=1).mean()))
+                if moved > cfg.relax_max_shift:
+                    log(f"  pose {p} moved {moved:.2f} A in the cropped complex (limit {cfg.relax_max_shift}); unrelaxed geometry kept")
+                    continue
+                coords[p], e_complex_s[p], e_lig_s[p], shift[p] = new, r["energy"], r["lig_energy"], moved
+                relaxed.add(p)
+            jobs = []
+            freq_results = {k: v for k, v in first.items() if k[0] == "freq"}
+        else:
+            freq_results = {}
+        queued = set()
+        for p, cl in usable.items():
+            u = self.spin(cl)
+            numbers = np.concatenate([numbers_of(cl.elements()), lig.numbers])
+            pos = np.vstack([cl.coords(), coords[p]])
+            charge = cl.charge + lig.charge
+            if p not in relaxed:
+                jobs.append(energy_job(("cplx_s", p), numbers, pos, charge, cfg, u))
+            jobs.append(energy_job(("cplx_g", p), numbers, pos, charge, gas, u))
+            jobs.append(energy_job(("lig_g", p), lig.numbers, coords[p], lig.charge, gas, 0))
+            if cl.key not in queued:
+                queued.add(cl.key)
+                if self.pocket_energy.get(cl.key) is None:
+                    jobs.append(energy_job(("pock_s", cl.key), numbers_of(cl.elements()), cl.coords(), cl.charge, cfg, u))
+                jobs.append(energy_job(("pock_g", cl.key), numbers_of(cl.elements()), cl.coords(), cl.charge, gas, u))
+        if smiles not in self.freq_cache and ("freq", smiles) not in freq_results and lig.conf_e:
+            best = min(lig.conf_e, key=lig.conf_e.get)
+            jobs.append(freq_job(("freq", smiles), lig.numbers, lig.conf_coords[best], lig.charge, cfg))
+        sizes = sorted({c.n_atoms + lig.n_atoms for c in usable.values()})
+        results = self.runner.map(jobs, f"full QM terms for {len(usable)} pose(s) (cropped complexes of {sizes} atoms, "
+                                        f"gas phase and {cfg.solvent or 'no solvent'})")
+        results.update(freq_results)
+        if smiles not in self.freq_cache:
+            self.freq_cache[smiles] = self.free_ligand_entropy(lig, results, ("freq", smiles))
+        entropy = self.freq_cache.get(smiles)
+        energy = lambda key: results[key]["energy"] if key in results and results[key]["ok"] else None
+        out = {}
+        for p in chosen:
+            row = {"thermo_status": status[p]}
+            if status[p] == "ok":
+                cl = usable[p]
+                e_cs = e_complex_s.get(p, energy(("cplx_s", p)))
+                e_ps = self.pocket_energy.get(cl.key)
+                if e_ps is None:
+                    e_ps = energy(("pock_s", cl.key))
+                parts = [e_cs, e_ps, energy(("cplx_g", p)), energy(("pock_g", cl.key)), energy(("lig_g", p))]
+                if any(v is None for v in parts):
+                    row["thermo_status"] = "scf_failed"
+                else:
+                    e_cs, e_ps, e_cg, e_pg, e_lg = parts
+                    e_int_solv = (e_cs - e_ps - e_lig_s[p]) * HARTREE_TO_KCAL
+                    e_int_gas = (e_cg - e_pg - e_lg) * HARTREE_TO_KCAL
+                    strain = (e_lig_s[p] - lig.e_ref) * HARTREE_TO_KCAL if p in relaxed else (lig_rel[p] - lig.e_ref) * HARTREE_TO_KCAL
+                    row.update(thermo_atoms=cl.n_atoms + lig.n_atoms, thermo_relaxed=p in relaxed,
+                               thermo_shift=shift.get(p, 0.0), e_int_solv=e_int_solv, e_int_gas=e_int_gas,
+                               desolvation=e_int_solv - e_int_gas, strain_full=strain, e_bind_solv=e_int_solv + strain)
+                    if entropy is not None:
+                        row.update({k: entropy[k] for k in ("ts_trans", "ts_rot", "ts_soft", "minus_tds", "n_imaginary")})
+                    row["dg_est"] = row["e_bind_solv"] + (entropy["minus_tds"] if entropy is not None else 0.0)
+            out[p] = row
+        done = [(p, r) for p, r in out.items() if r.get("dg_est") is not None]
+        for p, r in sorted(done, key=lambda item: item[1]["dg_est"]):
+            log(f"  pose {p}{' (relaxed)' if r['thermo_relaxed'] else ''}: dE_int(solv) {r['e_int_solv']:.1f}, "
+                f"dE_int(gas) {r['e_int_gas']:.1f}, desolvation {r['desolvation']:+.1f}, strain {r['strain_full']:.1f}, "
+                f"-T*dS {r.get('minus_tds', float('nan')):.1f}, dG_est {r['dg_est']:.1f} kcal/mol")
+        return out
 
     def run(self, lig, sel):
         cfg = self.cfg
+        if cfg.fast_only:
+            res = fast_only_result(sel)
+            if cfg.strain_weight:
+                strain = relative_strain(lig.mol, sel.poses.coords)
+                if strain is None:
+                    res.warnings.append("strain term skipped: no MMFF parameters for this ligand")
+                else:
+                    for p, row in res.stage1.items():
+                        row["fast_strain"] = float(strain[p])
+                        for key in ("e_int", "e_bind", "e_bind_raw"):
+                            row[key] += cfg.strain_weight * float(strain[p])
+            if cfg.full_top > 0:
+                t0 = time.time()
+                res.thermo = self.full_thermo(lig, sel, res)
+                res.seconds = time.time() - t0
+            return res
         t = time.time()
         warnings = []
         poses = sel.poses
@@ -341,7 +580,7 @@ class Session:
         lig_e, lig_rel = {}, {}
         wanted = [p for p in (sel.first if sel.flex else range(P)) if self.valid(sel, lig, p)]
         self.ligand_energies(lig, sel, wanted, coords, lig_e, lig_rel)
-        stage1 = self.evaluate(lig, [p for p in sel.first if p in lig_rel], coords, lig_e, cfg.cluster_cap, lig_rel)
+        stage1 = self.evaluate(lig, [p for p in sel.first if p in lig_rel], coords, lig_e, cfg.cluster_cap_for(lig.n_atoms), lig_rel)
         cluster_of, expanded = {}, set()
         if sel.groups:
             cluster_of, expanded = self.expand_clusters(lig, sel, stage1, coords, lig_e, lig_rel)

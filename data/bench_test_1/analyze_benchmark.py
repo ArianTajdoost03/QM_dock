@@ -152,26 +152,29 @@ def plot_topn(runs, out):
 
 def scoring_power(label, df, out):
     rows = []
+    specs = (("top1_pkd", "Predicted pKd", False), ("top1_e_final", "E_final (kcal/mol)", True))
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
-    for ax, (column, title) in zip(axes, (("top1_e_final", "E_final (kcal/mol)"), ("top1_e_per_heavy", "E_final per heavy atom (kcal/mol)"))):
+    for ax, (column, title, is_energy) in zip(axes, specs):
         usable = df[(df.status == "ok") & df[column].notna() & df.logKd.notna()] if column in df else df.iloc[0:0]
+        target = "logKd" if is_energy else "pKd"
+        usable = usable.assign(pKd=-usable.logKd)
         for group, part in subsets(usable):
             if len(part) >= 3:
-                r, pr = pearsonr(part[column], part.logKd)
-                rho, ps = spearmanr(part[column], part.logKd)
+                r, pr = pearsonr(part[column], part[target])
+                rho, ps = spearmanr(part[column], part[target])
                 rows.append({"run": label, "score": column, "group": group, "n": len(part),
                              "pearson_r": r, "pearson_p": pr, "spearman_rho": rho, "spearman_p": ps})
             if group != "overall":
-                ax.scatter(part.logKd, part[column], s=14, color=COLORS[group], label=group, alpha=0.8)
+                ax.scatter(part[target], part[column], s=14, color=COLORS[group], label=group, alpha=0.8)
                 if len(part) >= 3:
-                    k, b = np.polyfit(part.logKd, part[column], 1)
-                    xs = np.array([part.logKd.min(), part.logKd.max()])
+                    k, b = np.polyfit(part[target], part[column], 1)
+                    xs = np.array([part[target].min(), part[target].max()])
                     ax.plot(xs, k * xs + b, color=COLORS[group], lw=1.2)
         if len(usable) >= 3:
-            k, b = np.polyfit(usable.logKd, usable[column], 1)
-            xs = np.array([usable.logKd.min(), usable.logKd.max()])
+            k, b = np.polyfit(usable[target], usable[column], 1)
+            xs = np.array([usable[target].min(), usable[target].max()])
             ax.plot(xs, k * xs + b, color=COLORS["overall"], lw=1.8, label="overall")
-        ax.set_xlabel("logKd (experimental)")
+        ax.set_xlabel("experimental " + target)
         ax.set_ylabel(title)
         ax.set_title("%s - scoring power" % label)
     axes[0].legend()
@@ -267,7 +270,7 @@ def main():
              table[columns].round(2).to_string(index=False), "",
              "Top-N success at 2 A", topn.round(1).to_string(index=False), ""]
     if len(power):
-        lines += ["Scoring power (positive correlation = lower energy goes with lower logKd, the expected direction)",
+        lines += ["Scoring power (predicted pKd vs pKd, E_final vs logKd; positive correlation is the expected direction)",
                   power.round(3).to_string(index=False), ""]
     for label, df in runs:
         counts = df.status.value_counts().to_dict()

@@ -13,7 +13,7 @@ from qmdock.qm.pool import log
 def report_dry_run(cfg, receptor, sel, lig, workers):
     poses, pids, n_lig = sel.poses, sel.first, lig.n_atoms
     pockets, complexes = {}, []
-    infos = assign_pockets(receptor, cfg, pids, {p: poses.coords[p] for p in pids}, cfg.cluster_cap, {}, n_lig)
+    infos = assign_pockets(receptor, cfg, pids, {p: poses.coords[p] for p in pids}, cfg.cluster_cap_for(n_lig), {}, n_lig)
     for p in pids:
         cl = infos[p]
         if cl is not None:

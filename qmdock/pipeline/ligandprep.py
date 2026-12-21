@@ -42,7 +42,7 @@ def describe_ligand(cfg, mol):
     perms = symmetry_permutations(mol)
     if perms.shape[1] != n_heavy:
         perms = np.arange(n_heavy)[None, :]
-    radius = cfg.cluster_radius or auto_radius(n_heavy)
+    radius = cfg.cluster_radius or auto_radius(n_heavy) * (cfg.family_scale if n_heavy <= 25 else 1.0)
     medium = f", solvent {cfg.solvent} ({cfg.solvation_model})" if cfg.solvent else ", gas phase"
     rotors = rotatable_bonds(mol, cfg.max_torsions) if cfg.torsions else []
     flex = f", {len(rotors)} rotatable bond(s) searched" if rotors else (", torsion search skipped (no rotatable bonds)" if cfg.torsions else "")
@@ -56,6 +56,9 @@ def prepare_conformers(cfg, lig, runner):
     coords = np.array(confs.coords, copy=True)
     n_conf = len(coords)
     log(f"conformers: {n_conf}")
+    if cfg.fast_only and not cfg.full_top:
+        log("fast stage only: GFN2 conformer relaxation skipped")
+        return replace(lig, conf_coords=coords, conf_e={c: 0.0 for c in range(n_conf)}, e_ref=0.0), time.time() - t
     if cfg.prerelax_steps > 0:
         jobs = []
         for c in range(n_conf):

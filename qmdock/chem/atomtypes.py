@@ -4,7 +4,7 @@ import numpy as np
 from rdkit import Chem
 from scipy.spatial import cKDTree
 
-from qmdock.chem.elements import METALS
+from qmdock.chem.elements import METALS, WATER_NAMES
 from qmdock.chem.receptor import COORDINATION_CUTOFF
 
 HALOGENS = ("F", "Cl", "Br", "I")
@@ -54,7 +54,7 @@ def resonance_groups(mol):
     return groups
 
 
-def ligand_types(mol):
+def ligand_types(mol, metal_charge_boost=0.0):
     n = mol.GetNumAtoms()
     weight = np.array([1.0 if a.GetAtomicNum() in (7, 8, 16) else 0.0 for a in mol.GetAtoms()])
     for smarts in NON_DONORS:
@@ -64,6 +64,8 @@ def ligand_types(mol):
     for members in resonance_groups(mol):
         charge[members] = charge[members].sum() / len(members)
         weight[members] = weight[members].max()
+    if metal_charge_boost:
+        weight = weight * (1.0 + metal_charge_boost * np.clip(-charge, 0.0, 1.0))
     donor = np.zeros(n, bool)
     acceptor = np.zeros(n, bool)
     hydrophobic = np.zeros(n, bool)
@@ -130,6 +132,8 @@ def receptor_types(receptor, env):
             h = receptor.h_count(a)
             donor[k] = h >= 1
             acceptor[k] = element == "O" or (h == 0 and len(heavy) == 2)
+            if element == "O" and receptor.residues[int(receptor.residue_of_atom[a])][3] in WATER_NAMES:
+                donor[k] = acceptor[k] = True
         elif element == "C":
             hydrophobic[k] = all(receptor.elements[j] == "C" for j in heavy)
         elif element in METALS:
@@ -153,4 +157,4 @@ def receptor_types(receptor, env):
 def score_types(receptor, env, mol, cfg):
     if not cfg.chemical_score:
         return None, None
-    return ligand_types(mol), receptor_types(receptor, env)
+    return ligand_types(mol, getattr(cfg, "metal_charge_boost", 0.0)), receptor_types(receptor, env)

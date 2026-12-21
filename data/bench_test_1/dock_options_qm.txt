@@ -1,0 +1,1 @@
+--selection cluster --torsions --protonation all --joint-states --search-radius 4 --n-random 100000 --n-optimize 500 --opt-steps 100 --evolve-generations 7 --keep-waters --desolv-weight 0.17 --n-conformers 300 --workers 12

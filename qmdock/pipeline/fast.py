@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from qmdock.chem.anchor import build_anchor
 from qmdock.chem.atomtypes import score_types
 from qmdock.chem.receptor import find_surface_sites
 from qmdock.config import LARGE_RADIUS, POOL_FILE
@@ -79,8 +80,30 @@ def guarded_search(cfg, make_scorer, run, device):
                 + (" and without the energy grid" if attempt == 1 else ""))
 
 
+def scaled_search_config(cfg, lig):
+    if not cfg.auto_scale or not lig.rotors:
+        return cfg
+    dof = 6 + len(lig.rotors)
+    ratio = dof / float(cfg.scale_ref_dof)
+    s = min(ratio, cfg.scale_max)
+    changes = {}
+    if s > 1.0:
+        changes = dict(n_random=int(cfg.n_random * s), n_optimize=int(cfg.n_optimize * s ** 2),
+                       opt_steps=int(cfg.opt_steps * s ** 2))
+    if cfg.evolve_scale and cfg.evolve_generations and ratio > 1.0:
+        e = min(ratio, cfg.evolve_scale)
+        changes.update(evolve_generations=int(round(cfg.evolve_generations * e)),
+                       evolve_parents=int(round(cfg.evolve_parents * e)), evolve_pool=int(round(cfg.evolve_pool * e)))
+    return replace(cfg, **changes) if changes else cfg
+
+
 def fast_stage(cfg, receptor, lig, centers, warnings):
     device = pick_device(cfg.device)
+    scaled = scaled_search_config(cfg, lig)
+    if scaled is not cfg:
+        log(f"  {6 + len(lig.rotors)} degrees of freedom: search effort scaled to n_random {scaled.n_random}, "
+            f"n_optimize {scaled.n_optimize}, opt_steps {scaled.opt_steps}")
+        cfg = scaled
     extent = ligand_extent(lig)
     log(f"fast stage on {device}, {len(centers)} site(s)")
     sets, scale_used = [], 1.0
@@ -88,21 +111,23 @@ def fast_stage(cfg, receptor, lig, centers, warnings):
     for i, c in enumerate(centers):
         env = receptor.environment(c, cfg.search_radius + extent + cfg.env_margin)
         lig_types, env_types = score_types(receptor, env, lig.mol, cfg)
+        anchor = build_anchor(lig.mol, receptor.elements[env], receptor.coords[env], c, cfg.search_radius, device) if (cfg.metal_anchor or cfg.grow_anchor) and cfg.anchor_fraction > 0 else None
         ps = guarded_search(
             cfg, lambda conf: Scorer(receptor.elements[env], receptor.coords[env], lig.elements, device, conf,
                                      lig_types, env_types),
-            lambda scorer, conf: search(scorer, lig.conf_coords, lig.heavy, np.array(c), conf, cfg.seed + i, i, tors),
+            lambda scorer, conf: search(scorer, lig.conf_coords, lig.heavy, np.array(c), conf, cfg.seed + i, i, tors, anchor),
             device)
         for factor in (0.9, 0.8, 0.7):
             if len(ps):
                 break
             log(f"  no clash-free pose; retrying with clash thresholds scaled by {factor}")
-            soft = replace(cfg, clash_heavy=cfg.clash_heavy * factor, clash_hydrogen=cfg.clash_hydrogen * factor)
+            soft = replace(cfg, clash_heavy=cfg.clash_heavy * factor, clash_hydrogen=cfg.clash_hydrogen * factor,
+                           clash_hh=cfg.clash_hh * factor)
             ps = guarded_search(
                 soft, lambda conf: Scorer(receptor.elements[env], receptor.coords[env], lig.elements, device, conf,
                                           lig_types, env_types),
                 lambda scorer, conf: search(scorer, lig.conf_coords, lig.heavy, np.array(c), conf, cfg.seed + i, i,
-                                            tors),
+                                            tors, anchor),
                 device)
             if len(ps):
                 scale_used = min(scale_used, factor)
@@ -118,6 +143,13 @@ def fast_stage(cfg, receptor, lig, centers, warnings):
         if cfg.search_radius > LARGE_RADIUS:
             log(f"    WARNING: search radius {cfg.search_radius} A is large; sampling is spread over a big volume. "
                 "Use 6-8 A when the site is known")
+        if d.get("evolution"):
+            e = d["evolution"]
+            fmt = lambda v: "n/a" if v is None else f"{v:.3f}"
+            log(f"    evolution: {e['generations']} generation(s), {e['children']} children "
+                f"({e['mutation']} mutation, {e['crossover']} torsion crossover, {e['snap']} polar snap, "
+                f"{e['anchor']} metal anchor), {e['improved']} improved their parent, "
+                f"best fast score {fmt(e['best_before'])} -> {fmt(e['best_after'])}")
         if d.get("mutation"):
             m = d["mutation"]
             fmt = lambda v: "n/a" if v is None else f"{v:.3f}"
@@ -170,16 +202,20 @@ def select_poses(cfg, receptor, lig, pool):
         origin = [int(i) for i in order[:cfg.cluster_pool]]
         poses = pool_poses.take(origin)
         dist = pairwise_rmsd(poses.coords[:, lig.heavy, :], lig.perms)
-        groups = cluster_poses(dist, poses.score, lig.family_radius)
-        first = representatives(groups, cfg.n_qm)
-        log(f"clustered {len(poses)} poses into {len(groups)} groups (radius {lig.family_radius:.2f} A); "
+        radius = cfg.select_radius or lig.family_radius
+        groups = cluster_poses(dist, poses.score, radius)
+        first = representatives(groups, cfg.n_qm, dist, cfg.medoid_gap)
+        log(f"clustered {len(poses)} poses into {len(groups)} groups (radius {radius:.2f} A); "
             f"{len(first)} representatives go to QM")
     else:
         origin = diverse(pool_poses.coords[:, lig.heavy, :], order, cfg.diversity_rmsd, cfg.n_qm)
         poses = pool_poses.take(origin)
         first = list(range(len(poses)))
+    if cfg.fast_only:
+        log(f"fast stage only: {len(poses)} poses ranked by fast score")
+        return Selection(poses, first, groups, dist, flex=bool(lig.rotors), origin=origin, centers=pool.centers)
     usable = sum(1 for p in first
-                 if receptor.build_cluster(poses.coords[p], cfg.shell, cfg.cluster_cap, cfg.charged_shell) is not None)
+                 if receptor.build_cluster(poses.coords[p], cfg.shell, cfg.cluster_cap_for(lig.n_atoms), cfg.charged_shell) is not None)
     if usable == 0:
         raise RuntimeError("no eligible receptor unit or residue lies within the shell of any pose")
     log(f"selected {len(first)} poses for QM")

@@ -1,3 +1,4 @@
+import copy
 import math
 
 import torch
@@ -32,6 +33,10 @@ def far_values(d, rsum, coord):
 def potential_values(d, charge):
     inverse = 1.0 / (relu(d - terms.ELEC_MIN) + terms.ELEC_MIN) - 1.0 / terms.ELEC_CUTOFF
     return (charge[None, :] * inverse * ramp(terms.ELEC_CUTOFF - d)).sum(1)
+
+
+def burial_values(d):
+    return ramp((terms.DESOLV_FAR - d) / (terms.DESOLV_FAR - terms.DESOLV_NEAR)).sum(1) / terms.DESOLV_NORM
 
 
 class Volume:
@@ -112,8 +117,13 @@ class EnergyGrid:
         use_charge = scorer.charge_e is not None and bool(pair.w_elec)
         self.charge_l = scorer.charge_l if use_charge else None
         self.w_elec = pair.w_elec
+        use_desolv = getattr(pair, "desolv", None) is not None and bool(getattr(pair, "w_desolv", 0.0))
+        self.desolv_l = pair.desolv if use_desolv else None
+        self.w_desolv = getattr(pair, "w_desolv", 0.0)
+        self.desolv_index = self.n_far + (1 if use_charge else 0)
         self.near = Volume(center, half_width, spacing, max_nodes, self.n_types, device)
-        self.far = Volume(center, half_width, far_spacing, max_nodes, self.n_far + (1 if use_charge else 0), device)
+        self.far = Volume(center, half_width, far_spacing, max_nodes,
+                          self.n_far + (1 if use_charge else 0) + (1 if use_desolv else 0), device)
         cut = float(rsum.max()) + NEAR_REACH + 1e-3
         piece = max(1, PAIR_ELEMENTS // self.n_types)
         env_index = torch.arange(len(env), device=device)
@@ -138,11 +148,28 @@ class EnergyGrid:
             self.far.data[:self.n_far, ix, iy, iz] = far_values(d, far_rsum, far_coord).T
             if use_charge:
                 self.far.data[self.n_far, ix, iy, iz] = potential_values(d, scorer.charge_e)
+            if use_desolv:
+                self.far.data[self.desolv_index, ix, iy, iz] = burial_values(d)
         self.near.finish()
         self.far.finish()
         self.n_channels = self.n_types + self.n_far
         self.pair = pair
         self.metal_xyz = env[pair.metal_cols] if pair.metal_cols is not None else None
+
+    def subset(self, idx):
+        out = copy.copy(self)
+        out.type_of = self.type_of[idx]
+        out.far_of = self.far_of[idx]
+        if self.charge_l is not None:
+            out.charge_l = self.charge_l[idx]
+        if self.desolv_l is not None:
+            out.desolv_l = self.desolv_l[idx]
+        pair = copy.copy(self.pair)
+        pair.coord = self.pair.coord[idx]
+        if getattr(self.pair, "metal_weight", None) is not None:
+            pair.metal_weight = self.pair.metal_weight[idx]
+        out.pair = pair
+        return out
 
     def __call__(self, pos):
         b, n, _ = pos.shape
@@ -152,6 +179,8 @@ class EnergyGrid:
         energy = energy + torch.gather(far[:self.n_far], 0, self.far_of[None, None, :].expand(1, b, n))[0].sum(1)
         if self.charge_l is not None:
             energy = energy + self.w_elec * (self.charge_l[None, :] * far[self.n_far]).sum(1)
+        if self.desolv_l is not None:
+            energy = energy + self.w_desolv * (self.desolv_l[None, :] * far[self.desolv_index]).sum(1)
         pair = self.pair
         if self.metal_xyz is not None:
             d = torch.cdist(pos, self.metal_xyz, compute_mode="donot_use_mm_for_euclid_dist")

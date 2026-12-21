@@ -34,11 +34,15 @@ def run_penalties(run_dir, ph):
     return {STATE_PREFIX + str(int(i)): v for i, v in zip(table["state"], values)}
 
 
-def energy_of(mol):
+def prop_of(mol, name):
     try:
-        return float(mol.GetProp("e_final"))
+        return float(mol.GetProp(name))
     except (KeyError, ValueError):
         return math.nan
+
+
+def energy_of(mol):
+    return prop_of(mol, "e_final")
 
 
 def score_state(ref, state_dir):
@@ -48,7 +52,7 @@ def score_state(ref, state_dir):
             value = best_rmsd(ref, mol)[0]
         except ValueError:
             value = math.nan
-        rows.append({"rank": rank, "e_final": energy_of(mol), "rmsd": float(value)})
+        rows.append({"rank": rank, "e_final": energy_of(mol), "pkd_pred": prop_of(mol, "pkd_pred"), "rmsd": float(value)})
     return rows
 
 
@@ -109,7 +113,7 @@ def evaluate(cid, run_dir, crystal_fallback, reference, select, ph=7.4):
     row.update(
         status="ok", n_states=len(per_state),
         n_poses=sum(len(p) for _, p in per_state),
-        top1_rmsd=ranked[0]["rmsd"], top1_e_final=ranked[0]["e_final"],
+        top1_rmsd=ranked[0]["rmsd"], top1_e_final=ranked[0]["e_final"], top1_pkd=ranked[0]["pkd_pred"],
     )
     row["top1_e_per_heavy"] = row["top1_e_final"] / row["n_heavy"] if row.get("n_heavy") else math.nan
     for n in TOP_N:

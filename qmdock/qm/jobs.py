@@ -25,6 +25,12 @@ def relax_job(key, numbers, pos, movable, charge, cfg, lig_slice=None, lig_charg
     return job
 
 
+def freq_job(key, numbers, pos, charge, cfg, uhf=0, steps=600, step=0.005):
+    return {"kind": "freq", "key": key, "numbers": numbers, "pos": pos, "charge": charge, "uhf": uhf,
+            "spinpol": cfg.spin_polarization if uhf else 0.0, "steps": steps, "fmax": cfg.relax_fmax / 10,
+            "accuracy": cfg.relax_accuracy, "solvent": cfg.solvent, "model": cfg.solvation_model, "step": step}
+
+
 def strain_job(key, numbers, pos, heavy, charge, cfg):
     return relax_job(key, numbers, pos, np.arange(len(numbers)), charge, cfg, steps=cfg.strain_steps,
                      restraint=(heavy, cfg.strain_restraint))
