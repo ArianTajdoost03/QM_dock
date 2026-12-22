@@ -181,6 +181,8 @@ class Config:
     grid_shortlist: float = 2.0
     start_pool_factor: float = 1.0
     start_diversity: float = 0.0
+    learned_model: str = ""
+    learned_top: int = 500
 
     @property
     def cluster_cap(self):

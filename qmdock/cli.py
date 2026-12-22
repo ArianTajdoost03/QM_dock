@@ -51,6 +51,8 @@ def build_parser(description, with_ligand=True):
     p.add_argument("--medoid-gap", type=float, default=0.0)
     p.add_argument("--start-pool-factor", type=float, default=1.0)
     p.add_argument("--start-diversity", type=float, default=0.0)
+    p.add_argument("--learned-model", default="", help="trained pose re-scorer (GBM .json)")
+    p.add_argument("--learned-top", type=int, default=500, help="best fast-score poses that the re-scorer ranks")
     p.add_argument("--ligand-charge", type=int)
     p.add_argument("--n-conformers", type=int, default=100)
     p.add_argument("--n-random", type=int, default=50000)
@@ -178,7 +180,7 @@ def config_from_args(a, ligand):
                  full_distinct=a.full_distinct, full_cap=a.full_cap, full_relax_steps=a.full_relax_steps, entropy_scale=a.entropy_scale,
                  entropy_cutoff=a.entropy_cutoff, temperature=a.temperature,
                  clash_tolerance=a.clash_tolerance, select_radius=a.select_radius, medoid_gap=a.medoid_gap,
-                 start_pool_factor=a.start_pool_factor, start_diversity=a.start_diversity,
+                 start_pool_factor=a.start_pool_factor, start_diversity=a.start_diversity, learned_model=a.learned_model, learned_top=a.learned_top,
                  n_conformers=a.n_conformers, n_random=a.n_random, n_optimize=a.n_optimize, opt_steps=a.opt_steps, prerelax_steps=a.prerelax_steps,
                  n_qm=a.n_qm, shell=a.shell, charged_shell=a.charged_shell,
                  share_pockets=a.share_pockets, max_cluster_atoms=a.max_cluster_atoms, final_top=a.final_top,

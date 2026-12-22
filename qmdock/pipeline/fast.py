@@ -196,6 +196,9 @@ def get_pool(cfg, receptor, lig, runner, warnings, timings):
 
 def select_poses(cfg, receptor, lig, pool):
     pool_poses = pool.poses
+    if cfg.learned_model:
+        from qmdock.learn.apply import rescore_pool
+        pool_poses = rescore_pool(cfg, receptor, lig, pool)
     order = np.argsort(pool_poses.score)
     groups = dist = None
     if cfg.selection == "cluster":
