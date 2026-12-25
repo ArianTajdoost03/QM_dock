@@ -1,73 +1,48 @@
-# qmdock
+# QM-Dock
 
-Dock ligands into a metalloprotein pocket or onto a molecular crystal surface, and rank the poses with quantum-chemistry energies (GFN2-xTB). A fast GPU search proposes poses; only a small, diverse shortlist is scored with xTB on a cropped pocket.
+Protein-ligand docking for metalloproteins: a fast physics-based pose search, a GBM that re-scores the poses, and a GBM that predicts the binding affinity (pKd) of the chosen pose. Everything runs in one docking command.
 
 ## Install
 
-```
-conda env create -f environment.yml -n qmdock
-conda activate qmdock
-pytest tests          # optional check
-```
+    conda env create -f environment.yml
+    conda activate qmdock
 
-A CUDA GPU speeds up the pose search but is not required. `tblite` must come from the PyPI wheel (the environment file does this); mixing it into an environment with other QM packages can crash.
+A CUDA GPU speeds up the pose search and is optional.
 
-## Quick start
+## Dock
 
-You need a receptor PDB **with explicit hydrogens** (waters are removed, metals are kept), a ligand SDF, and the pocket centre `X Y Z`.
+    python dock.py @data/bench_test_1/dock_options.txt --receptor protein.pdb --ligand ligand.sdf --out out
 
-Dock one ligand:
+`best_options.txt` is the validated fast setup. It loads the trained models from `models/`:
 
-```
-python dock.py --receptor receptor.pdb --ligand ligand.sdf --center X Y Z --search-radius 6 --out run1 --workers 12
-```
+| file | role |
+| --- | --- |
+| `models/rescorer_w.json` (+ `.txt`) | GBM that ranks the poses of the search pool |
+| `models/aff_final_meta.json`, `aff_final_gbmmetal_base.txt`, `aff_final_gbmmetal_fine.txt` | GBM that predicts pKd of a pose |
 
-Screen an SDF library against the same pocket:
-
-```
-python screen.py --receptor receptor.pdb --ligands ligands.sdf --center X Y Z --search-radius 6 --solvent water --out screen1 --workers 12
-```
-
+Options after the `@file` override the file, so `--center X Y Z`, `--workers N` or `--out` can be added freely.
 
 ## Output
 
-| Command | Files |
-|---|---|
-| `dock.py` | `results.csv` (ranked poses), `poses.sdf`, `best_complex.xyz`, `summary.json` |
-| `screen.py` | `screening_results.csv` (ranked ligands), `best_poses.sdf`, one folder per ligand with its log |
+| file | content |
+| --- | --- |
+| `results.csv` | every pose with `e_final` (the pose-ranking score) and `pkd_pred` |
+| `poses.sdf` | poses in rank order with the same properties |
+| `summary.json` | best pose and `best_pkd_pred` |
 
-Screening keeps the lowest-energy protonation state of each ligand and never stops on a bad ligand: the reason is written to the table.
+The reported binding score is `pkd_pred` of the top-ranked pose. `screen.py --rank-by pkd` ranks a ligand library by it.
 
-## How it works
+## Limitation
 
-1. Ligand conformers are generated and relaxed with GFN2.
-2. A GPU search places them in the pocket: random starts, then gradient polishing (optionally with flexible torsions and mutation rounds).
-3. A diverse shortlist of poses is chosen (optionally grouped by RMSD clusters).
-4. GFN2 scores each pose on a pocket cut from the receptor, then relaxes the ligand and re-scores the best poses in a larger pocket.
+The affinity model ranks complexes across different targets and ligands. Ranking ligands of one series within a single assay is not reliable.
 
-```
-E_bind = E(complex) - E(pocket) - E(lowest-energy free ligand conformer)     (kcal/mol, lower is better)
-       = interaction energy + ligand strain
-```
+## QM mode
 
-## Main options
+The QM refinement stays in the code and is not used by the final setup. `data/bench_test_1/dock_options_qm.txt` and `dock_options_qm_top1.txt` hold the best QM options: `python dock.py @data/bench_test_1/dock_options_qm.txt --receptor ... --ligand ...`.
 
-| Option | Purpose |
-|---|---|
-| `--center`, `--search-radius` | Pocket position and size |
-| `--solvent water` | Implicit solvent in all QM calculations |
-| `--protonation pka\|all`, `--joint-states` | Dock protonation states; search poses once and share them |
-| `--selection cluster` | Group poses by RMSD before QM |
-| `--torsions` | Flexible rotatable bonds during the search |
-| `--n-qm`, `--max-cluster-atoms`, `--final-top` | Trade speed against accuracy |
-| `--workers`, `--device` | CPU cores for QM, `cuda` or `cpu` for the search |
+## Layout
 
-Run `python dock.py --help` for everything else.
-
-## Layout and details
-
-```
-dock.py  screen.py     entry points
-qmdock/                chem/ (receptor, ligand)  search/ (GPU poses)  qm/ (tblite)  pipeline/ (stages)  screening/
-tests/
-```
+    qmdock/                 docking engine, learn/ (pose re-scorer and affinity model)
+    data/bench_test_1/      benchmark, training and evaluation scripts
+    data/gpdock/            training-set selection scripts
+    models/                 trained models

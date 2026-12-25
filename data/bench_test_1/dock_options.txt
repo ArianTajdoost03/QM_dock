@@ -1,1 +1,1 @@
---solvent water --selection cluster --torsions --protonation all --joint-states --workers 12 --final-top 0 --cluster-expand 0 --mutation-rounds 0 --search-radius 6 --n-qm 20  --charged-shell 5 --shell 3 --relax-steps 10 --n-random 50000 --n-optimize 500 --opt-step 50 
+--fast-only --torsions --selection cluster --protonation all --joint-states --search-radius 4 --n-random 100000 --n-optimize 500 --opt-steps 100 --evolve-generations 7 --keep-waters --desolv-weight 0.17 --n-conformers 300 --workers 12 --learned-model models/rescorer_w.json --affinity-model models/aff_final
