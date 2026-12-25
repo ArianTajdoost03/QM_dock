@@ -6,7 +6,7 @@ from rdkit import Chem
 from qmdock.config import POSES_FILE
 from qmdock.pipeline.stateselect import choose_state
 
-COLUMNS = ["rank", "name", "index", "status", "e_final_kcal", "e_per_heavy_atom", "level", "best_state",
+COLUMNS = ["rank", "name", "index", "status", "e_final_kcal", "pkd_pred", "e_per_heavy_atom", "level", "best_state",
            "best_state_smiles", "charge", "gap_to_next_family_kcal", "pka_penalty_kcal", "n_states", "n_states_ok", "heavy_atoms",
            "input_smiles", "seconds", "notes", "error", "dir"]
 
@@ -27,7 +27,7 @@ def ligand_result(rec, rows, seconds, ldir):
     result.update(status="ok", e_final_kcal=best["best_e_final_kcal"], level=best["best_level"],
                   best_state=best["state"], best_state_smiles=best["smiles"], charge=best["charge"],
                   gap_to_next_family_kcal=best.get("gap_to_next_family_kcal"),
-                  pka_penalty_kcal=best.get("pka_penalty_kcal"), pose_file=os.path.join(best["dir"], POSES_FILE),
+                  pka_penalty_kcal=best.get("pka_penalty_kcal"), pkd_pred=best.get("best_pkd_pred"), pose_file=os.path.join(best["dir"], POSES_FILE),
                   e_per_heavy_atom=(best["best_e_final_kcal"] / rec.heavy_atoms if rec.heavy_atoms else None))
     return result
 
@@ -37,8 +37,8 @@ def ranked_table(results, rank_by="energy"):
     for col in COLUMNS:
         if col not in df:
             df[col] = None
-    key = "e_per_heavy_atom" if rank_by == "per-atom" else "e_final_kcal"
-    ok = df[df.status == "ok"].sort_values(key, ascending=True)
+    key = {"per-atom": "e_per_heavy_atom", "pkd": "pkd_pred"}.get(rank_by, "e_final_kcal")
+    ok = df[df.status == "ok"].sort_values(key, ascending=(rank_by != "pkd"))
     rest = df[df.status != "ok"].sort_values("index")
     out = pd.concat([ok, rest])
     out["rank"] = [i + 1 if s == "ok" else None for i, s in enumerate(out.status)]

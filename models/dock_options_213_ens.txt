@@ -1,0 +1,3 @@
+--fast-only --selection cluster --torsions --protonation all --joint-state --search-radius 4 --n-random 200000 --n-optimize 500 --opt-steps 100 --evolve-generations 7 --keep-waters --desolv-weight 0.17  --n-conformers 300 --workers 12 --torsions
+
+--learned-model /mnt/f/QM_dock_1/data/bench_test_1/rescorer_w.json,/mnt/f/QM_dock_1/data/bench_test_1/gnn_w.pt

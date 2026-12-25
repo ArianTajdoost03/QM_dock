@@ -183,6 +183,7 @@ class Config:
     start_diversity: float = 0.0
     learned_model: str = ""
     learned_top: int = 500
+    affinity_model: str = ""
 
     @property
     def cluster_cap(self):

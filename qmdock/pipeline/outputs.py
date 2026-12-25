@@ -133,6 +133,11 @@ def write_results(cfg, out, lig, sel, res, timings, warnings, receptor=None):
     top = int(ranked.iloc[0].pose)
     ranked["rmsd_to_top"] = [sym_rmsd(final_coords[int(p)][lig.heavy], final_coords[top][lig.heavy], lig.perms)
                              for p in ranked.pose]
+    ok = (ranked.status == "ok").to_numpy()
+    if cfg.affinity_model and receptor is not None and ok.any():
+        from qmdock.learn.affinity import predict_poses
+        ranked["pkd_pred"] = np.nan
+        ranked.loc[ok, "pkd_pred"] = predict_poses(cfg, receptor, lig, [final_coords[int(p)] for p in ranked.pose[ok]])
     ranked.to_csv(os.path.join(out, RESULTS_FILE), index=False)
 
     writer = Chem.SDWriter(os.path.join(out, POSES_FILE))
@@ -144,8 +149,9 @@ def write_results(cfg, out, lig, sel, res, timings, warnings, receptor=None):
             conf.SetAtomPosition(i, [float(v) for v in xyz])
         m.AddConformer(conf)
         m.SetProp("_Name", f"pose_{int(row.pose)}")
-        for key in ("final_rank", "e_final", "e_int", "strain", "fast_score", "rmsd_to_top"):
-            m.SetProp(key, f"{float(row[key]):.4f}")
+        for key in ("final_rank", "e_final", "e_int", "strain", "fast_score", "rmsd_to_top", "pkd_pred"):
+            if key in row:
+                m.SetProp(key, f"{float(row[key]):.4f}")
         writer.write(m)
     writer.close()
 
@@ -174,6 +180,8 @@ def write_results(cfg, out, lig, sel, res, timings, warnings, receptor=None):
                "solvent": cfg.solvent, "selection": cfg.selection,
                "n_clusters": len(sel.groups) if sel.groups else None, "n_poses_evaluated": len(res.stage1),
                "n_transfer_rejected": len(sel.rejected), **site}
+    if "pkd_pred" in ranked:
+        summary["best_pkd_pred"] = float(best.pkd_pred)
     done = {p: r for p, r in res.thermo.items() if r.get("dg_est") is not None}
     if res.thermo:
         pick = top if top in done else (min(done, key=lambda q: done[q]["dg_est"]) if done else None)

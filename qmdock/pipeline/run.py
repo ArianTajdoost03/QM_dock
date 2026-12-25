@@ -53,7 +53,7 @@ def add_summary(row, out):
                best_level=summary["best_level"], gap_to_next_family_kcal=summary["gap_to_next_family_kcal"],
                n_transfer_rejected=summary.get("n_transfer_rejected"),
                best_nearest_metal_A=summary.get("best_nearest_metal_A"),
-               best_rank_score=summary.get("best_rank_score"))
+               best_rank_score=summary.get("best_rank_score"), best_pkd_pred=summary.get("best_pkd_pred"))
 
 
 def run_states(cfg, states, runner, work, allow_parallel=True):

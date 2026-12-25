@@ -1,0 +1,1 @@
+--solvent water --selection cluster --torsions --protonation all --joint-states --workers 12 --final-top 0 --cluster-expand 0 --mutation-rounds 0 --search-radius 4 --pocket-mode fragments --fragment-cutoff 4 --shell 4 --charged-shell 6 --relax-top 0 --n-qm 30 --n-random 100000 --n-optimize 500 --opt-steps 50  --no-pka-penalty
