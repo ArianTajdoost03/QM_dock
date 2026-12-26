@@ -11,7 +11,7 @@ A CUDA GPU speeds up the pose search and is optional.
 
 ## Dock
 
-    python dock.py @data/bench_test_1/dock_options.txt --receptor protein.pdb --ligand ligand.sdf --out out
+    python dock.py @data/bench_test_1/best_options.txt --receptor protein.pdb --ligand ligand.sdf --out out
 
 `best_options.txt` is the validated fast setup. It loads the trained models from `models/`:
 
