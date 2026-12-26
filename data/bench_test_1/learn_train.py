@@ -37,7 +37,7 @@ def report(table, label, score_col, lower_is_better):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--table", required=True)
+    parser.add_argument("--table", nargs="+", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--split", choices=("id", "cluster", "metal"), default="id")
     parser.add_argument("--clusters")
@@ -48,7 +48,7 @@ def main():
     parser.add_argument("--exclude-ids", nargs="*", default=[], help="id lists never used for training (e.g. the 213 "
                         "and CASF ids); their rows are removed from --table")
     args = parser.parse_args()
-    table = pd.read_csv(args.table, dtype={"id": str})
+    table = pd.concat([pd.read_csv(p, dtype={"id": str}) for p in args.table], ignore_index=True)
     banned = set()
     for path in args.exclude_ids:
         banned |= {line.strip().lower() for line in open(path) if line.strip()}

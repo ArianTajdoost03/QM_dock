@@ -8,6 +8,7 @@ import numpy as np
 from scipy.spatial.distance import cdist
 
 from qmdock.chem.elements import METALS, VDW_RADII
+from qmdock.learn import extra
 from qmdock.search import terms
 
 BURIAL_RADIUS = 8.0
@@ -147,6 +148,7 @@ def pose_features(poses, lig_el, lig_types, env_xyz, env_el, env_types, center, 
     out["fast_rank_pct"] = np.argsort(np.argsort(fast)) / max(1, P - 1)
     out["strain"] = np.full(P, np.nan) if strain is None else np.asarray(strain, float)
     out.update(consensus_features(X))
+    out.update(extra.compute(extra.Context(X, le, E, ee, lig_types, env_types, np.asarray(center, float), lh, eh), out))
     symbol, n_metals, _ = metal_of(env_el, np.asarray(env_xyz, float), center)
     out["metal_Z"] = np.full(P, terms_atomic(symbol))
     out["n_metals_env"] = np.full(P, float(n_metals))

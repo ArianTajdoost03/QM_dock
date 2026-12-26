@@ -40,9 +40,14 @@ The affinity model ranks complexes across different targets and ligands. Ranking
 
 The QM refinement stays in the code and is not used by the final setup. `data/bench_test_1/dock_options_qm.txt` and `dock_options_qm_top1.txt` hold the best QM options: `python dock.py @data/bench_test_1/dock_options_qm.txt --receptor ... --ligand ...`.
 
+## Improving the models
+
+New data or new features are added through tables and a plugin folder, see `EXTENDING.md`.
+
 ## Layout
 
     qmdock/                 docking engine, learn/ (pose re-scorer and affinity model)
     data/bench_test_1/      benchmark, training and evaluation scripts
     data/gpdock/            training-set selection scripts
     models/                 trained models
+    EXTENDING.md            how to add data or features and retrain

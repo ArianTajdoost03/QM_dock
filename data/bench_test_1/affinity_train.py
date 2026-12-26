@@ -17,6 +17,7 @@ from sklearn.linear_model import RidgeCV
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from qmdock.learn import extra
 from qmdock.learn.affinity import GBM, GBMMetal, add_features, design, save_model
 from qmdock.learn.ranker import grouped_folds
 
@@ -97,8 +98,13 @@ def main():
     metal_col = cols.index("n_metal_bound")
     size_idx = [cols.index(c) for c in SIZE_COLUMNS]
     every = list(range(len(cols)))
+    new = set(extra.names())
+    base_idx = [i for i, c in enumerate(cols) if c not in new]
     makers = {"size only (ridge)": (make_ridge, size_idx), "terms (GBM)": (GBM, every),
               "terms (GBM + metal fine-tune)": (lambda: GBMMetal(metal_col), every)}
+    if len(base_idx) < len(cols):
+        makers["without plugin features (GBM)"] = (GBM, base_idx)
+        print("plugin features in use: %s" % [c for c in cols if c in new])
     print("complexes bound to a metal: %d" % int((X[:, metal_col] > 0).sum()))
 
     groups = cluster_groups(list(train["id"]), args.cluster_file, args.groups)

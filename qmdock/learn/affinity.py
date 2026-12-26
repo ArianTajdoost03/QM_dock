@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from qmdock.chem.atomtypes import score_types
+from qmdock.learn import extra
 from qmdock.learn.apply import resolve
 from qmdock.learn.features import pose_features
 
@@ -25,6 +26,7 @@ def add_features(frame):
         if c in frame:
             frame[c + "_per_heavy"] = frame[c] / n
             cols.append(c + "_per_heavy")
+    cols += [c for c in extra.names() if c in frame]
     return frame, cols
 
 
@@ -99,17 +101,19 @@ class AffinityModel:
         if prefix not in _CACHE:
             with open(prefix + "_meta.json") as fh:
                 meta = json.load(fh)
+            base_path = prefix + "_gbmmetal_base.txt"
             fine_path = prefix + "_gbmmetal_fine.txt"
+            if not os.path.exists(base_path):
+                base_path, fine_path = prefix + "_gbm.txt", ""
             fine = lgb.Booster(model_file=fine_path) if os.path.exists(fine_path) else None
-            base = lgb.Booster(model_file=prefix + "_gbmmetal_base.txt")
-            _CACHE[prefix] = cls(meta["cols"], meta["medians"], base, fine, meta["metal_col"])
+            _CACHE[prefix] = cls(meta["cols"], meta["medians"], lgb.Booster(model_file=base_path), fine, meta.get("metal_col"))
         return _CACHE[prefix]
 
     def predict_frame(self, frame):
         frame, _ = add_features(frame.reset_index(drop=True))
-        for c in self.cols:
-            if c not in frame:
-                frame[c] = np.nan
+        missing = [c for c in self.cols if c not in frame]
+        if missing:
+            raise ValueError("the affinity model needs features this version does not compute: %s" % missing[:5])
         return self.model.predict(design(frame, self.cols, self.medians))
 
 
