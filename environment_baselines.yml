@@ -1,0 +1,16 @@
+name: qmdock-baselines
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - numpy
+  - scipy
+  - pandas
+  - rdkit
+  - openbabel
+  - pip
+  - pip:
+      - vina
+      - meeko
+      - gemmi
+      - prody

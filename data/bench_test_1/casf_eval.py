@@ -65,7 +65,7 @@ def scoring_power(frame, value_col):
     r = pearsonr(x, y)[0]
     slope, intercept = np.polyfit(x, y, 1)
     resid = y - (slope * x + intercept)
-    return {"n": int(len(x)), "pearson_R": float(r), "spearman": float(spearmanr(x, y)[0]),
+    return {"n": int(len(x)), "pearson_R": float(r), "spearman": float(spearmanr(x, y)[0]), "kendall_tau": float(kendalltau(x, y)[0]),
             "SD": float(np.sqrt((resid ** 2).sum() / (len(x) - 1))), "RMSE": float(np.sqrt(((y - (slope * x + intercept)) ** 2).mean()))}
 
 

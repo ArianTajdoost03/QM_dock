@@ -8,7 +8,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.stats import pearsonr, spearmanr
+from scipy.stats import kendalltau, pearsonr, spearmanr
 
 METALS = ["Zn", "Mg", "Mn", "Ca"]
 COLORS = {"overall": "#111111", "Zn": "#d6249f", "Mg": "#e8710a", "Mn": "#7b4fb5", "Ca": "#2e9e4f"}
@@ -162,8 +162,10 @@ def scoring_power(label, df, out):
             if len(part) >= 3:
                 r, pr = pearsonr(part[column], part[target])
                 rho, ps = spearmanr(part[column], part[target])
+                tau, pt = kendalltau(part[column], part[target])
                 rows.append({"run": label, "score": column, "group": group, "n": len(part),
-                             "pearson_r": r, "pearson_p": pr, "spearman_rho": rho, "spearman_p": ps})
+                             "pearson_r": r, "pearson_p": pr, "spearman_rho": rho, "spearman_p": ps,
+                             "kendall_tau": tau, "kendall_p": pt})
             if group != "overall":
                 ax.scatter(part[target], part[column], s=14, color=COLORS[group], label=group, alpha=0.8)
                 if len(part) >= 3:

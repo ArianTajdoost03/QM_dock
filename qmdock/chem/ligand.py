@@ -12,6 +12,21 @@ class Conformers:
     energies: np.ndarray
 
 
+def plain_molecule(mol):
+    rw = Chem.RWMol()
+    for atom in mol.GetAtoms():
+        new = Chem.Atom(atom.GetAtomicNum())
+        new.SetFormalCharge(atom.GetFormalCharge())
+        rw.AddAtom(new)
+    for bond in mol.GetBonds():
+        rw.AddBond(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), bond.GetBondType())
+    rw.AddConformer(Chem.Conformer(mol.GetConformer()))
+    out = rw.GetMol()
+    Chem.SanitizeMol(out)
+    Chem.AssignStereochemistryFrom3D(out)
+    return out
+
+
 def load_ligand(path):
     mol = next(iter(Chem.SDMolSupplier(path, removeHs=False)), None)
     if mol is None:
@@ -21,6 +36,8 @@ def load_ligand(path):
         except Exception as exc:
             raise ValueError(f"could not read ligand from {path}: {exc}") from None
         note(path, changes)
+    if any(atom.HasQuery() for atom in mol.GetAtoms()):
+        mol = plain_molecule(mol)
     return Chem.AddHs(mol, addCoords=True)
 
 
